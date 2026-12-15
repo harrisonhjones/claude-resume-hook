@@ -1,0 +1,151 @@
+// Command claude-resume-hook is a Claude Code SessionStart/SessionEnd hook
+// that reports, through herdr-core's signed OSC 7577 sequence, how to resume
+// the running Claude session, so herdr-core can relaunch it after the
+// terminal is lost (reboot, crash, holder death).
+//
+// Usage (from Claude Code hooks): claude-resume-hook start|end
+// The hook payload arrives as JSON on stdin. It always exits 0.
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"runtime"
+	"time"
+)
+
+type payload struct {
+	SessionID string `json:"session_id"`
+	AgentID   string `json:"agent_id"`
+	Cwd       string `json:"cwd"`
+	Source    string `json:"source"`
+	Reason    string `json:"reason"`
+}
+
+// End reasons that mean the person ended the session on purpose.
+var deliberateEnd = map[string]bool{"prompt_input_exit": true, "logout": true, "clear": true}
+
+func main() {
+	defer func() {
+		if r := recover(); r != nil {
+			logf("panic: %v", r)
+		}
+		os.Exit(0)
+	}()
+	event := ""
+	if len(os.Args) > 1 {
+		event = os.Args[1]
+	}
+	run(event, os.Stdin)
+}
+
+func run(event string, stdin io.Reader) {
+	token := os.Getenv("OSC7577_TOKEN")
+	if token == "" {
+		return // not a herdr-core terminal (or one older than 0.1.23)
+	}
+	if event != "start" && event != "end" {
+		logf("unknown event %q", event)
+		return
+	}
+	raw, err := io.ReadAll(io.LimitReader(stdin, 1<<20))
+	if err != nil {
+		logf("%s: read stdin: %v", event, err)
+		return
+	}
+	raw = bytes.TrimPrefix(raw, []byte("\xef\xbb\xbf"))
+	var in payload
+	if err := json.Unmarshal(raw, &in); err != nil {
+		logf("%s: parse payload: %v", event, err)
+		return
+	}
+	if in.SessionID == "" {
+		logf("%s: no session id", event)
+		return
+	}
+	if in.AgentID != "" {
+		return // a subagent's event; leave the main session's report alone
+	}
+	if !validToken(token) {
+		logf("%s: session=%s: malformed OSC7577_TOKEN", event, in.SessionID)
+		return
+	}
+	term := os.Getenv("HC_TERMINAL_ID")
+	tag := fmt.Sprintf("session=%s terminal=%s", in.SessionID, term)
+
+	if event == "end" && !deliberateEnd[in.Reason] {
+		logf("end: %s reason=%s: kept record", tag, in.Reason)
+		return
+	}
+
+	t, err := snapshot()
+	if err != nil {
+		logf("%s: %s: process snapshot: %v", event, tag, err)
+		return
+	}
+	loc, err := locate(t, os.Getpid(), runtime.GOOS)
+	if err != nil {
+		logf("%s: %s: ignored: %v", event, tag, err)
+		return
+	}
+	tag += fmt.Sprintf(" owner=%d(%s) top=%d", loc.Owner.PID, loc.Owner.Name, loc.Top.PID)
+	now := time.Now().Unix()
+
+	var seq, what string
+	if event == "end" {
+		seq, err = clearSeq(token, loc.Owner.PID, now)
+		what = "clear (reason=" + in.Reason + ")"
+	} else {
+		argv, ok, berr := resumeArgv(t, loc, in.SessionID)
+		if berr != nil {
+			logf("start: %s: %v", tag, berr)
+			return
+		}
+		if !ok {
+			logf("start: %s: not resumable (print mode or no persistence); no report", tag)
+			return
+		}
+		cwd := ""
+		if isAbsPath(in.Cwd) {
+			cwd = in.Cwd
+		}
+		seq, err = reportSeq(token, loc.Owner.PID, now, argv, cwd)
+		what = fmt.Sprintf("report (source=%s) argv=%q cwd=%q", in.Source, argv, cwd)
+	}
+	if err != nil {
+		logf("%s: %s: build: %v", event, tag, err)
+		return
+	}
+	targets := []int{loc.Owner.PID}
+	if near := loc.Claudes[0].PID; near != loc.Owner.PID {
+		targets = append(targets, near)
+	}
+	via, err := writeSeq(targets, []byte(seq))
+	if err != nil {
+		logf("%s: %s: write failed: %v", event, tag, err)
+		return
+	}
+	logf("%s: %s via=%d: %s", event, tag, via, what)
+}
+
+// resumeArgv rebuilds the top Claude's command line as a resume command.
+func resumeArgv(t *Table, loc *Located, sessionID string) ([]string, bool, error) {
+	args := t.argsOf(loc.Top.PID)
+	if len(args) == 0 {
+		return nil, false, fmt.Errorf("could not read command line of pid %d", loc.Top.PID)
+	}
+	rest, ok := rebuildArgs(args[1:], sessionID)
+	if !ok {
+		return nil, false, nil
+	}
+	prog := programPath(runtime.GOOS, args[0], imagePath(loc.Top.PID), fileExists)
+	return append([]string{prog}, rest...), true, nil
+}
+
+func fileExists(p string) bool {
+	st, err := os.Stat(p)
+	return err == nil && !st.IsDir()
+}
