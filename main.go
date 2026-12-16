@@ -86,7 +86,10 @@ func run(event string, stdin io.Reader) {
 		logf("%s: %s: process snapshot: %v", event, tag, err)
 		return
 	}
-	loc, err := locate(t, os.Getpid(), runtime.GOOS)
+	loc, err := findClaudes(t, os.Getpid())
+	if err == nil {
+		err = findOwner(t, loc)
+	}
 	if err != nil {
 		logf("%s: %s: ignored: %v", event, tag, err)
 		return

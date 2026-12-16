@@ -16,9 +16,9 @@ Claude's behalf:
 It only acts in terminals that support OSC 7577 (the `OSC7577_TOKEN` environment variable is set), always exits 0,
 and takes tens of milliseconds.
 
-**Terminal support.** The report itself is plain OSC 7577. Finding which process owns the report is terminal-neutral
-on Linux, but on Windows it currently relies on herdr-core's process layout (see How it works), so on Windows the hook
-works only in herdr-core (0.1.23 and later).
+**Terminal support.** Nothing is specific to one terminal: the report is plain OSC 7577, and the report's owner is
+found from the session leader (Linux) or from the processes on the terminal's console (Windows). It has been tested
+with herdr-core 0.1.23 on Windows.
 
 ## Install (Windows)
 
@@ -44,8 +44,11 @@ On Linux, `go build -o ~/.local/bin/claude-resume-hook .` and register the same 
 1. **Find the Claude** (`tree.go`). Walk up from the hook process, skip non-Claude processes, and take the first unbroken
    run of `claude`/`claude.exe` processes. The top of the run must be the terminal's first process or directly under it,
    otherwise it's a nested Claude (for example `claude -p` from a tool) and the hook does nothing.
-   - Windows (herdr-core-specific): Windows has no session leaders, so the terminal's first process is found as a child
-     of `herdr-core hold`. `herdr-core __resume` launchers (present in restored terminals) are skipped.
+   - Windows: there are no session leaders, so the hook attaches to the top Claude's console and lists the processes
+     on it. Walking up from Claude while the parent is still on that console ends at the terminal's first process; any
+     wrapper in between (such as a terminal's resume launcher) is passed over. A nested Claude runs on the hidden
+     console of Claude's tool shell, which has no window and whose first process is a child of Claude; either one
+     rejects it.
    - Linux: the terminal's first process is the session leader.
 2. **Pick the owner**: the terminal's first process. That's the shell when Claude runs under one (it outlives Claude),
    otherwise Claude.
