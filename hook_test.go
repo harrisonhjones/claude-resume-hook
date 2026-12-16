@@ -10,23 +10,41 @@ import (
 
 const sid = "0b6f1c1e-9a43-4f7e-8d2a-3f0c5b7e9d11"
 
-func TestResumable(t *testing.T) {
+func TestCarriedArgs(t *testing.T) {
+	no := []string(nil)
 	cases := []struct {
-		in   []string
-		want bool
+		in     []string
+		want   []string
+		report bool
 	}{
-		{nil, true},
-		{[]string{"fix the bug"}, true},
-		{[]string{"--model", "opus", "-n", "slug", "-c"}, true},
-		{[]string{"-p", "hi"}, false},
-		{[]string{"--model", "x", "--print"}, false},
-		{[]string{"--print=true"}, false},
-		{[]string{"--no-session-persistence"}, false},
-		{[]string{"--", "-p"}, true},
+		{nil, no, true},
+		{[]string{"fix the bug"}, no, true},
+		// Both value forms; session pickers dropped with their values.
+		{[]string{"--model", "opus", "-n", "slug", "-c"}, []string{"--model", "opus", "-n", "slug"}, true},
+		{[]string{"--model=opus", "--settings=s.json", "hi"}, []string{"--model=opus", "--settings=s.json"}, true},
+		{[]string{"--resume", sid, "--session-id", sid, "--fork-session", "--worktree", "w"}, no, true},
+		{[]string{"-r", "--continue", "--from-pr=3", "--effort", "high"}, []string{"--effort", "high"}, true},
+		// Unlisted options are dropped and their values skipped as prompt words.
+		{[]string{"--append-system-prompt", "be terse", "--model", "x"}, []string{"--model", "x"}, true},
+		{[]string{"--brand-new-flag=1", "--verbose"}, []string{"--verbose"}, true},
+		// Variadic options take words up to the next option.
+		{[]string{"--add-dir", "a", "b", "--ide", "c"}, []string{"--add-dir", "a", "b", "--ide"}, true},
+		{[]string{"--mcp-config=m.json", "n.json"}, []string{"--mcp-config=m.json", "n.json"}, true},
+		// A required value may start with a dash.
+		{[]string{"--name", "-x", "--dangerously-skip-permissions"}, []string{"--name", "-x", "--dangerously-skip-permissions"}, true},
+		// A flag given a value isn't carried; a dangling value option isn't either.
+		{[]string{"--verbose=true", "--model"}, no, true},
+		{[]string{"--", "--model", "x"}, no, true},
+		{[]string{"-p", "hi"}, nil, false},
+		{[]string{"--model", "x", "--print"}, nil, false},
+		{[]string{"--print=true"}, nil, false},
+		{[]string{"--no-session-persistence"}, nil, false},
+		{[]string{"--", "-p"}, no, true},
 	}
 	for _, c := range cases {
-		if got := resumable(c.in); got != c.want {
-			t.Errorf("resumable(%q) = %v, want %v", c.in, got, c.want)
+		got, ok := carriedArgs(c.in)
+		if ok != c.report || strings.Join(got, "\x00") != strings.Join(c.want, "\x00") {
+			t.Errorf("carriedArgs(%q) = %q, %v; want %q, %v", c.in, got, ok, c.want, c.report)
 		}
 	}
 }

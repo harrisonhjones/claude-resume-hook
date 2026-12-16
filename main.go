@@ -118,6 +118,16 @@ func run(event string, stdin io.Reader) {
 			cwd = in.Cwd
 		}
 		seq, err = reportSeq(token, loc.Owner.PID, now, argv, cwd)
+		if bare := argv[:1:1]; err != nil && len(argv) > 3 {
+			// The carried options don't fit (or have a control character):
+			// a report the terminal rejects would remove the owner's records,
+			// so resume without them rather than send nothing.
+			bare = append(bare, "--resume", in.SessionID)
+			if s, e := reportSeq(token, loc.Owner.PID, now, bare, cwd); e == nil {
+				logf("start: %s: dropped carried options: %v", tag, err)
+				seq, err, argv = s, nil, bare
+			}
+		}
 		what = fmt.Sprintf("report (source=%s) argv=%q cwd=%q", in.Source, argv, cwd)
 	}
 	if err != nil {
@@ -137,17 +147,20 @@ func run(event string, stdin io.Reader) {
 }
 
 // resumeArgv builds the resume command for the top Claude: its program path,
-// then --resume and the session id.
+// the allowlisted options it was started with, then --resume and the
+// session id.
 func resumeArgv(t *Table, loc *Located, sessionID string) ([]string, bool, error) {
 	args := t.argsOf(loc.Top.PID)
 	if len(args) == 0 {
 		return nil, false, fmt.Errorf("could not read command line of pid %d", loc.Top.PID)
 	}
-	if !resumable(args[1:]) {
+	carried, ok := carriedArgs(args[1:])
+	if !ok {
 		return nil, false, nil
 	}
 	prog := programPath(runtime.GOOS, args[0], imagePath(loc.Top.PID), fileExists)
-	return []string{prog, "--resume", sessionID}, true, nil
+	argv := append([]string{prog}, carried...)
+	return append(argv, "--resume", sessionID), true, nil
 }
 
 func fileExists(p string) bool {
