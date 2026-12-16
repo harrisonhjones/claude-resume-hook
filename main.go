@@ -131,18 +131,18 @@ func run(event string, stdin io.Reader) {
 	logf("%s: %s via=%d: %s", event, tag, via, what)
 }
 
-// resumeArgv rebuilds the top Claude's command line as a resume command.
+// resumeArgv builds the resume command for the top Claude: its program path,
+// then --resume and the session id.
 func resumeArgv(t *Table, loc *Located, sessionID string) ([]string, bool, error) {
 	args := t.argsOf(loc.Top.PID)
 	if len(args) == 0 {
 		return nil, false, fmt.Errorf("could not read command line of pid %d", loc.Top.PID)
 	}
-	rest, ok := rebuildArgs(args[1:], sessionID)
-	if !ok {
+	if !resumable(args[1:]) {
 		return nil, false, nil
 	}
 	prog := programPath(runtime.GOOS, args[0], imagePath(loc.Top.PID), fileExists)
-	return append([]string{prog}, rest...), true, nil
+	return []string{prog, "--resume", sessionID}, true, nil
 }
 
 func fileExists(p string) bool {

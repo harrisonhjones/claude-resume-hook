@@ -8,7 +8,7 @@ a signed OSC 7577 escape sequence. Claude Code doesn't send one, so this hook do
 
 | Event | What the hook does |
 |---|---|
-| SessionStart (startup, resume, `/clear`, compact) | Reports `<claude> <user's flags> --resume <session id>` and the session's folder |
+| SessionStart (startup, resume, `/clear`, compact) | Reports `<claude> --resume <session id>` and the session's folder |
 | SessionEnd, reason `prompt_input_exit`, `logout`, or `clear` | Sends a clear: the person ended it, so the terminal comes back as a plain shell |
 | Any other SessionEnd (signal, shutdown, crash) | Does nothing, so the report survives and the session comes back |
 
@@ -44,11 +44,10 @@ On Linux, `go build -o ~/.local/bin/claude-resume-hook .` and register the same 
    - Linux: the terminal's first process is the session leader.
 2. **Pick the owner**: the terminal's first process. That's the shell when Claude runs under one (it outlives Claude),
    otherwise Claude.
-3. **Rebuild the command** (`argv.go`) from the top Claude's command line. Keep the user's flags with their values,
-   parsing values the way Claude's CLI does: one value, several values (`--add-dir a b`), or an optional value
-   (`--debug hooks`). Drop the prompt, everything after `--`, and session-selection flags (`-c`, `-r`, `--resume`,
-   `--session-id`, `--fork-session`, `-w`/`--worktree`, `--tmux`, `--from-pr`, `--teleport`, `--cloud`, `--bg`,
-   `--desktop`). Add `--resume <id>`. Print mode and `--no-session-persistence` report nothing.
+3. **Build the command**: `<claude> --resume <session id>`, nothing else. The flags Claude was started with (model,
+   permission mode, settings, added folders) are not carried over: telling flag values apart from the opening prompt
+   would need a copy of Claude's CLI definition that goes stale as the CLI changes. Sessions started with `-p`/`--print`
+   or `--no-session-persistence` report nothing (`argv.go`).
    - Program path: Windows uses the command line's first argument if it's absolute, named `claude.exe`, and exists, then
      the image path under the same checks, otherwise `claude.exe`. This avoids recording a `claude.exe.bak` left by an
      auto-update. Linux uses the first argument if absolute, otherwise `claude`.

@@ -4,53 +4,30 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
-	"reflect"
 	"strings"
 	"testing"
 )
 
 const sid = "0b6f1c1e-9a43-4f7e-8d2a-3f0c5b7e9d11"
 
-func TestRebuildArgs(t *testing.T) {
+func TestResumable(t *testing.T) {
 	cases := []struct {
-		name string
 		in   []string
-		want []string // nil means no report
+		want bool
 	}{
-		{"bare", nil, []string{"--resume", sid}},
-		{"prompt dropped", []string{"fix the bug"}, []string{"--resume", sid}},
-		{"flags kept with values", []string{"--model", "opus", "--permission-mode", "plan", "-n", "slug", "hello"},
-			[]string{"--model", "opus", "--permission-mode", "plan", "-n", "slug", "--resume", sid}},
-		{"equals form", []string{"--model=opus", "--settings=x.json"}, []string{"--model=opus", "--settings=x.json", "--resume", sid}},
-		{"value that looks like a prompt", []string{"--append-system-prompt", "be brief", "go"},
-			[]string{"--append-system-prompt", "be brief", "--resume", sid}},
-		{"variadic", []string{"--add-dir", "a", "b", "--verbose"}, []string{"--add-dir", "a", "b", "--verbose", "--resume", sid}},
-		{"continue dropped", []string{"-c", "--verbose"}, []string{"--verbose", "--resume", sid}},
-		{"resume with id dropped", []string{"--resume", "old-id", "--model", "x"}, []string{"--model", "x", "--resume", sid}},
-		{"resume equals dropped", []string{"--resume=old-id"}, []string{"--resume", sid}},
-		{"-r picker does not eat flag", []string{"-r", "--verbose"}, []string{"--verbose", "--resume", sid}},
-		{"session-id dropped", []string{"--session-id", "abc", "--fork-session"}, []string{"--resume", sid}},
-		{"worktree dropped", []string{"-w", "feat", "--tmux"}, []string{"--resume", sid}},
-		{"double dash", []string{"--verbose", "--", "--model", "x"}, []string{"--verbose", "--resume", sid}},
-		{"debug optional value", []string{"--debug", "hooks", "prompt"}, []string{"--debug", "hooks", "--resume", sid}},
-		{"print", []string{"-p", "hi"}, nil},
-		{"print long", []string{"--model", "x", "--print"}, nil},
-		{"no persistence", []string{"--no-session-persistence"}, nil},
-		{"print as value is not print", []string{"--append-system-prompt", "-p"}, []string{"--append-system-prompt", "-p", "--resume", sid}},
+		{nil, true},
+		{[]string{"fix the bug"}, true},
+		{[]string{"--model", "opus", "-n", "slug", "-c"}, true},
+		{[]string{"-p", "hi"}, false},
+		{[]string{"--model", "x", "--print"}, false},
+		{[]string{"--print=true"}, false},
+		{[]string{"--no-session-persistence"}, false},
+		{[]string{"--", "-p"}, true},
 	}
 	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			got, ok := rebuildArgs(c.in, sid)
-			if c.want == nil {
-				if ok {
-					t.Fatalf("want no report, got %q", got)
-				}
-				return
-			}
-			if !ok || !reflect.DeepEqual(got, c.want) {
-				t.Fatalf("got %q ok=%v, want %q", got, ok, c.want)
-			}
-		})
+		if got := resumable(c.in); got != c.want {
+			t.Errorf("resumable(%q) = %v, want %v", c.in, got, c.want)
+		}
 	}
 }
 
