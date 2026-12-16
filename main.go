@@ -25,8 +25,10 @@ type payload struct {
 	Reason    string `json:"reason"`
 }
 
-// End reasons that mean the person ended the session on purpose.
-var deliberateEnd = map[string]bool{"prompt_input_exit": true, "logout": true, "clear": true}
+// End reasons that mean the person ended the session on purpose. "clear"
+// (/clear) isn't one: the new session's start report replaces the record,
+// and a clear sent alongside it could land second and delete that report.
+var deliberateEnd = map[string]bool{"prompt_input_exit": true, "logout": true}
 
 func main() {
 	defer func() {

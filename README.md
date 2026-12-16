@@ -10,8 +10,8 @@ Claude's behalf:
 | Event | What the hook does |
 |---|---|
 | SessionStart (startup, resume, `/clear`, compact) | Reports `<claude> --resume <session id>` and the session's folder |
-| SessionEnd, reason `prompt_input_exit`, `logout`, or `clear` | Sends a clear: the person ended it, so the terminal comes back as a plain shell |
-| Any other SessionEnd (signal, shutdown, crash) | Does nothing, so the report survives and the session comes back |
+| SessionEnd, reason `prompt_input_exit` or `logout` | Sends a clear: the person ended it, so the terminal comes back as a plain shell |
+| Any other SessionEnd (`/clear`, signal, shutdown, crash) | Does nothing, so the report survives and the session comes back. After `/clear`, the new session's report replaces it |
 
 It only acts in terminals that support OSC 7577 (the `OSC7577_TOKEN` environment variable is set), always exits 0,
 and takes tens of milliseconds.

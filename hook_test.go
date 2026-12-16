@@ -223,3 +223,14 @@ func TestProgramPath(t *testing.T) {
 		t.Errorf("linux bare: got %q", got)
 	}
 }
+
+func TestDeliberateEnd(t *testing.T) {
+	for reason, want := range map[string]bool{
+		"prompt_input_exit": true, "logout": true,
+		"clear": false, "other": false, "": false,
+	} {
+		if deliberateEnd[reason] != want {
+			t.Errorf("deliberateEnd[%q] = %v, want %v", reason, !want, want)
+		}
+	}
+}
