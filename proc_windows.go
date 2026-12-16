@@ -14,7 +14,48 @@ var (
 	kernel32          = windows.NewLazySystemDLL("kernel32.dll")
 	procAttachConsole = kernel32.NewProc("AttachConsole")
 	procFreeConsole   = kernel32.NewProc("FreeConsole")
+	procConsoleList   = kernel32.NewProc("GetConsoleProcessList")
+	procConsoleWindow = kernel32.NewProc("GetConsoleWindow")
 )
+
+// findOwner finds the terminal's first process from the processes attached
+// to the top Claude's console (see ownerFromConsole).
+func findOwner(t *Table, loc *Located) error {
+	pids, hasWindow, err := consoleOf(loc.Top.PID)
+	if err != nil {
+		return fmt.Errorf("console of claude %d: %w", loc.Top.PID, err)
+	}
+	return ownerFromConsole(t, loc, pids, hasWindow)
+}
+
+// consoleOf attaches to pid's console and returns the processes attached to
+// it and whether it has a window (a terminal's ConPTY has a pseudo-window; the
+// hidden consoles Claude gives tool shells and hooks don't). It detaches again
+// before returning.
+func consoleOf(pid int) ([]int, bool, error) {
+	procFreeConsole.Call()
+	if r, _, err := procAttachConsole.Call(uintptr(uint32(pid))); r == 0 {
+		return nil, false, fmt.Errorf("AttachConsole: %w", err)
+	}
+	defer procFreeConsole.Call()
+	buf := make([]uint32, 64)
+	for {
+		n, _, err := procConsoleList.Call(uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
+		if n == 0 {
+			return nil, false, fmt.Errorf("GetConsoleProcessList: %w", err)
+		}
+		if int(n) > len(buf) {
+			buf = make([]uint32, n+16)
+			continue
+		}
+		pids := make([]int, n)
+		for i, p := range buf[:n] {
+			pids[i] = int(p)
+		}
+		w, _, _ := procConsoleWindow.Call()
+		return pids, w != 0, nil
+	}
+}
 
 // snapshot reads the process table once with a Toolhelp snapshot.
 func snapshot() (*Table, error) {

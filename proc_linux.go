@@ -13,6 +13,9 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// findOwner: the terminal's first process is the session leader.
+func findOwner(t *Table, loc *Located) error { return ownerFromSession(t, loc) }
+
 // snapshot reads the process table once from /proc.
 func snapshot() (*Table, error) {
 	ents, err := os.ReadDir("/proc")

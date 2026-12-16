@@ -52,32 +52,6 @@ func isClaude(name string) bool {
 	return n == "claude" || n == "claude.exe"
 }
 
-// Windows has no session leaders, so the terminal's first process is found
-// through herdr-core's process layout: its holder (`herdr-core hold`) is the
-// parent of every terminal's first process, and restored terminals add a
-// launcher (`herdr-core __resume`). Other OSC 7577 terminals on Windows are
-// not recognized yet.
-func isHerdrCore(name string) bool {
-	n := strings.ToLower(name)
-	return n == "herdr-core" || n == "herdr-core.exe"
-}
-
-// firstArg returns the first argument after the program name.
-func (t *Table) firstArg(p *Proc) string {
-	a := t.argsOf(p.PID)
-	if len(a) < 2 {
-		return ""
-	}
-	return a[1]
-}
-
-func (t *Table) isHolder(p *Proc) bool {
-	return p != nil && isHerdrCore(p.Name) && t.firstArg(p) == "hold"
-}
-func (t *Table) isLauncher(p *Proc) bool {
-	return p != nil && isHerdrCore(p.Name) && t.firstArg(p) == "__resume"
-}
-
 func (t *Table) parent(p *Proc) *Proc {
 	if p == nil || p.PPID == p.PID {
 		return nil
@@ -85,26 +59,17 @@ func (t *Table) parent(p *Proc) *Proc {
 	return t.Procs[p.PPID]
 }
 
-// parentSkippingLaunchers walks up past herdr-core __resume launchers.
-func (t *Table) parentSkippingLaunchers(p *Proc) *Proc {
-	q := t.parent(p)
-	for i := 0; q != nil && t.isLauncher(q) && i < 8; i++ {
-		q = t.parent(q)
-	}
-	return q
-}
-
-// locate walks up from self and finds the Claude this hook belongs to and
-// the report's owner. goos selects the rules for "first process of the
-// terminal".
-func locate(t *Table, self int, goos string) (*Located, error) {
+// findClaudes walks up from self and finds the Claude this hook belongs to:
+// it skips non-Claude processes (the hook, the shell that started it), then
+// collects the first unbroken run of Claude processes. The owner is left for
+// the OS-specific rules (findOwner).
+func findClaudes(t *Table, self int) (*Located, error) {
 	p := t.Procs[self]
 	if p == nil {
 		return nil, errors.New("own process not in table")
 	}
-	// Skip non-Claude processes (the hook, the shell that started it).
 	for i := 0; p != nil && !isClaude(p.Name); i++ {
-		if i > 16 || t.isHolder(p) {
+		if i > 16 {
 			return nil, errors.New("no claude ancestor")
 		}
 		p = t.parent(p)
@@ -112,42 +77,65 @@ func locate(t *Table, self int, goos string) (*Located, error) {
 	if p == nil {
 		return nil, errors.New("no claude ancestor")
 	}
-	// Collect the first unbroken run of Claude processes.
 	loc := &Located{}
 	for p != nil && isClaude(p.Name) && len(loc.Claudes) < 16 {
 		loc.Claudes = append(loc.Claudes, p)
 		p = t.parent(p)
 	}
 	loc.Top = loc.Claudes[len(loc.Claudes)-1]
-
-	switch goos {
-	case "windows":
-		par := t.parentSkippingLaunchers(loc.Top)
-		switch {
-		case par == nil:
-			return nil, errNotTopLevel
-		case t.isHolder(par):
-			loc.Owner = loc.Top
-		case t.isHolder(t.parentSkippingLaunchers(par)):
-			loc.Owner = par
-		default:
-			return nil, errNotTopLevel
-		}
-	default: // linux: the session leader is the terminal's first process
-		top := loc.Top
-		if top.SID <= 0 {
-			return nil, errNotTopLevel
-		}
-		switch {
-		case top.PID == top.SID:
-			loc.Owner = top
-		case top.PPID == top.SID && t.Procs[top.SID] != nil:
-			loc.Owner = t.Procs[top.SID]
-		default:
-			return nil, errNotTopLevel
-		}
-	}
 	return loc, nil
+}
+
+// ownerFromSession (Linux): the terminal's first process is the session
+// leader. The top Claude must be the leader or its child.
+func ownerFromSession(t *Table, loc *Located) error {
+	top := loc.Top
+	switch {
+	case top.SID <= 0:
+		return errNotTopLevel
+	case top.PID == top.SID:
+		loc.Owner = top
+	case top.PPID == top.SID && t.Procs[top.SID] != nil:
+		loc.Owner = t.Procs[top.SID]
+	default:
+		return errNotTopLevel
+	}
+	return nil
+}
+
+// ownerFromConsole (Windows): Windows has no session leaders, so the
+// terminal's first process is found from the processes attached to the top
+// Claude's console. Walking up from Claude while the parent is still on that
+// console ends at the first process, which owns the report; any wrapper in
+// between (such as a terminal's resume launcher) is passed over.
+//
+// A nested Claude (claude -p run by a tool) is on the hidden console of
+// Claude's tool shell: that console has no window, and its first process is
+// a child of Claude. Either one rejects it.
+func ownerFromConsole(t *Table, loc *Located, console []int, hasWindow bool) error {
+	if !hasWindow {
+		return errNotTopLevel
+	}
+	on := make(map[int]bool, len(console))
+	for _, pid := range console {
+		on[pid] = true
+	}
+	p := loc.Top
+	if !on[p.PID] {
+		return errNotTopLevel
+	}
+	for i := 0; i < 32; i++ {
+		q := t.parent(p)
+		if q == nil || !on[q.PID] {
+			break
+		}
+		p = q
+	}
+	if q := t.parent(p); q != nil && isClaude(q.Name) {
+		return errNotTopLevel
+	}
+	loc.Owner = p
+	return nil
 }
 
 // programPath picks argv[0] for the resume command.

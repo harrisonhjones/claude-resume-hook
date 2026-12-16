@@ -76,112 +76,116 @@ func TestReportSeqRejects(t *testing.T) {
 	}
 }
 
-// winTable builds a fake Windows table from rows of pid, ppid, name, args.
+// table builds a fake process table from rows of pid, ppid, sid, name.
 type row struct {
-	pid, ppid int
-	name      string
-	args      []string
+	pid, ppid, sid int
+	name           string
 }
 
-func winTable(rows ...row) *Table {
+func table(rows ...row) *Table {
 	t := &Table{Procs: map[int]*Proc{}}
-	args := map[int][]string{}
 	for _, r := range rows {
-		t.Procs[r.pid] = &Proc{PID: r.pid, PPID: r.ppid, Name: r.name}
-		args[r.pid] = r.args
+		t.Procs[r.pid] = &Proc{PID: r.pid, PPID: r.ppid, SID: r.sid, Name: r.name}
 	}
-	t.Args = func(pid int) ([]string, error) { return args[pid], nil }
 	return t
 }
 
-var (
-	holder = row{1, 0, "herdr-core.exe", []string{"herdr-core.exe", "hold", "--socket", "x"}}
-	hook   = func(pid, ppid int) []row {
-		return []row{{pid, pid + 1, "claude-resume-hook.exe", nil}, {pid + 1, ppid, "bash.exe", nil}}
-	}
-)
+// hookRows: the hook (pid 10) under a shell (11) started by Claude pid ppid.
+func hookRows(ppid, sid int) []row {
+	return []row{{10, 11, sid, "claude-resume-hook.exe"}, {11, ppid, sid, "bash.exe"}}
+}
 
-func TestLocateWindows(t *testing.T) {
+func TestFindClaudes(t *testing.T) {
+	tb := table(append([]row{{1, 0, 0, "terminal.exe"}, {2, 1, 0, "pwsh.exe"}, {3, 2, 0, "claude.exe"}, {4, 3, 0, "Claude.EXE"}}, hookRows(4, 0)...)...)
+	loc, err := findClaudes(tb, 10)
+	if err != nil || loc.Top.PID != 3 || loc.Claudes[0].PID != 4 || len(loc.Claudes) != 2 {
+		t.Fatalf("loc=%+v err=%v", loc, err)
+	}
+	if _, err := findClaudes(table(append([]row{{2, 0, 0, "pwsh.exe"}}, hookRows(2, 0)...)...), 10); err == nil {
+		t.Fatal("found claude where there is none")
+	}
+}
+
+// Windows layouts below are the ones measured on a herdr-core terminal:
+// holder (no console) -> shell -> [resume launcher] -> claude, with Claude's
+// tool shells on a hidden console of their own.
+func TestOwnerFromConsole(t *testing.T) {
+	base := []row{{1, 0, 0, "holder.exe"}, {2, 1, 0, "powershell.exe"}}
+	run := func(rows []row, console []int, window bool) (*Located, error) {
+		tb := table(append(append(append([]row{}, base...), rows...), hookRows(rows[len(rows)-1].pid, 0)...)...)
+		loc, err := findClaudes(tb, 10)
+		if err != nil {
+			return nil, err
+		}
+		return loc, ownerFromConsole(tb, loc, console, window)
+	}
 	t.Run("shell owner", func(t *testing.T) {
-		tb := winTable(append([]row{holder, {2, 1, "powershell.exe", nil}, {3, 2, "claude.exe", []string{"claude"}}}, hook(10, 3)...)...)
-		loc, err := locate(tb, 10, "windows")
-		if err != nil || loc.Owner.PID != 2 || loc.Top.PID != 3 {
-			t.Fatalf("loc=%+v err=%v", loc, err)
-		}
-	})
-	t.Run("claude first process", func(t *testing.T) {
-		tb := winTable(append([]row{holder, {3, 1, "Claude.EXE", nil}}, hook(10, 3)...)...)
-		loc, err := locate(tb, 10, "windows")
-		if err != nil || loc.Owner.PID != 3 {
-			t.Fatalf("loc=%+v err=%v", loc, err)
-		}
-	})
-	t.Run("stacked claude", func(t *testing.T) {
-		tb := winTable(append([]row{holder, {2, 1, "pwsh.exe", nil}, {3, 2, "claude.exe", nil}, {4, 3, "claude.exe", nil}}, hook(10, 4)...)...)
-		loc, err := locate(tb, 10, "windows")
-		if err != nil || loc.Owner.PID != 2 || loc.Top.PID != 3 || loc.Claudes[0].PID != 4 {
-			t.Fatalf("loc=%+v err=%v", loc, err)
-		}
-	})
-	t.Run("restored terminal launcher skipped", func(t *testing.T) {
-		tb := winTable(append([]row{holder, {2, 1, "powershell.exe", nil},
-			{5, 2, "herdr-core.exe", []string{"herdr-core.exe", "__resume", `C:\r.json`}},
-			{3, 5, "claude.exe", nil}}, hook(10, 3)...)...)
-		loc, err := locate(tb, 10, "windows")
+		loc, err := run([]row{{3, 2, 0, "claude.exe"}}, []int{2, 3, 10}, true)
 		if err != nil || loc.Owner.PID != 2 {
 			t.Fatalf("loc=%+v err=%v", loc, err)
 		}
 	})
-	t.Run("nested claude -p ignored", func(t *testing.T) {
-		tb := winTable(append([]row{holder, {2, 1, "powershell.exe", nil}, {3, 2, "claude.exe", nil},
-			{6, 3, "cmd.exe", nil}, {7, 6, "powershell.exe", nil}, {8, 7, "claude.exe", nil}}, hook(10, 8)...)...)
-		if _, err := locate(tb, 10, "windows"); err == nil {
-			t.Fatal("nested claude accepted")
+	t.Run("launcher passed over", func(t *testing.T) {
+		loc, err := run([]row{{5, 2, 0, "herdr-core.exe"}, {3, 5, 0, "claude.exe"}}, []int{2, 5, 3}, true)
+		if err != nil || loc.Owner.PID != 2 {
+			t.Fatalf("loc=%+v err=%v", loc, err)
 		}
 	})
-	t.Run("outside herdr", func(t *testing.T) {
-		tb := winTable(append([]row{{2, 0, "explorer.exe", nil}, {3, 2, "claude.exe", nil}}, hook(10, 3)...)...)
-		if _, err := locate(tb, 10, "windows"); err == nil {
-			t.Fatal("accepted outside herdr")
+	t.Run("claude first process", func(t *testing.T) {
+		loc, err := run([]row{{3, 1, 0, "claude.exe"}}, []int{3}, true)
+		if err != nil || loc.Owner.PID != 3 {
+			t.Fatalf("loc=%+v err=%v", loc, err)
 		}
 	})
-	t.Run("no claude", func(t *testing.T) {
-		tb := winTable(append([]row{holder, {2, 1, "powershell.exe", nil}}, hook(10, 2)...)...)
-		if _, err := locate(tb, 10, "windows"); err == nil {
-			t.Fatal("accepted without claude")
+	t.Run("parent off the console stops the walk", func(t *testing.T) {
+		// The holder isn't attached, so the shell is the first process even
+		// though the holder is its parent.
+		loc, err := run([]row{{3, 2, 0, "claude.exe"}}, []int{3, 2}, true)
+		if err != nil || loc.Owner.PID != 2 {
+			t.Fatalf("loc=%+v err=%v", loc, err)
+		}
+	})
+	t.Run("nested claude -p on hidden tool console", func(t *testing.T) {
+		rows := []row{{3, 2, 0, "claude.exe"}, {6, 3, 0, "cmd.exe"}, {7, 6, 0, "powershell.exe"}, {8, 7, 0, "claude.exe"}}
+		if _, err := run(rows, []int{6, 7, 8}, false); err == nil {
+			t.Fatal("hidden console accepted")
+		}
+		// Even if the tool console had a window, its first process is a
+		// child of Claude.
+		if _, err := run(rows, []int{6, 7, 8}, true); err == nil {
+			t.Fatal("tool console accepted")
+		}
+	})
+	t.Run("claude not on the console", func(t *testing.T) {
+		if _, err := run([]row{{3, 2, 0, "claude.exe"}}, []int{2}, true); err == nil {
+			t.Fatal("accepted")
 		}
 	})
 }
 
-func TestLocateLinux(t *testing.T) {
-	mk := func(procs ...*Proc) *Table {
-		tb := &Table{Procs: map[int]*Proc{}}
-		for _, p := range procs {
-			tb.Procs[p.PID] = p
+func TestOwnerFromSession(t *testing.T) {
+	run := func(rows []row, sid int) (*Located, error) {
+		tb := table(append(rows, hookRows(rows[len(rows)-1].pid, sid)...)...)
+		loc, err := findClaudes(tb, 10)
+		if err != nil {
+			return nil, err
 		}
-		return tb
-	}
-	hookP := func(ppid, sid int) []*Proc {
-		return []*Proc{{PID: 10, PPID: 11, SID: sid, Name: "claude-resume-h"}, {PID: 11, PPID: ppid, SID: sid, Name: "sh"}}
+		return loc, ownerFromSession(tb, loc)
 	}
 	t.Run("shell leader", func(t *testing.T) {
-		tb := mk(append([]*Proc{{PID: 2, PPID: 1, SID: 2, Name: "bash"}, {PID: 3, PPID: 2, SID: 2, Name: "claude"}}, hookP(3, 2)...)...)
-		loc, err := locate(tb, 10, "linux")
+		loc, err := run([]row{{2, 1, 2, "bash"}, {3, 2, 2, "claude"}}, 2)
 		if err != nil || loc.Owner.PID != 2 {
 			t.Fatalf("loc=%+v err=%v", loc, err)
 		}
 	})
 	t.Run("claude leader", func(t *testing.T) {
-		tb := mk(append([]*Proc{{PID: 3, PPID: 1, SID: 3, Name: "claude"}}, hookP(3, 3)...)...)
-		loc, err := locate(tb, 10, "linux")
+		loc, err := run([]row{{3, 1, 3, "claude"}}, 3)
 		if err != nil || loc.Owner.PID != 3 {
 			t.Fatalf("loc=%+v err=%v", loc, err)
 		}
 	})
 	t.Run("nested", func(t *testing.T) {
-		tb := mk(append([]*Proc{{PID: 2, PPID: 1, SID: 2, Name: "bash"}, {PID: 3, PPID: 2, SID: 2, Name: "claude"},
-			{PID: 4, PPID: 3, SID: 2, Name: "bash"}, {PID: 5, PPID: 4, SID: 2, Name: "claude"}}, hookP(5, 2)...)...)
-		if _, err := locate(tb, 10, "linux"); err == nil {
+		if _, err := run([]row{{2, 1, 2, "bash"}, {3, 2, 2, "claude"}, {4, 3, 2, "bash"}, {5, 4, 2, "claude"}}, 2); err == nil {
 			t.Fatal("nested accepted")
 		}
 	})
