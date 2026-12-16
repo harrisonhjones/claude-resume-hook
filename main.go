@@ -72,7 +72,7 @@ func run(event string, stdin io.Reader) {
 		return // a subagent's event; leave the main session's report alone
 	}
 	if !validToken(token) {
-		logf("%s: session=%s: malformed OSC7577_TOKEN", event, in.SessionID)
+		logf("%s: session=%s: OSC7577_TOKEN is empty or has control characters; no report", event, in.SessionID)
 		return
 	}
 	term := os.Getenv("HC_TERMINAL_ID")

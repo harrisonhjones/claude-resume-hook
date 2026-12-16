@@ -17,12 +17,16 @@ const (
 )
 
 var (
-	tokenRE    = regexp.MustCompile(`^[A-Za-z0-9_-]{22,64}$`)
 	controlsRE = regexp.MustCompile(`[\x00-\x1f\x7f]|\xc2[\x80-\x9f]`)
 	winDriveRE = regexp.MustCompile(`^[A-Za-z]:[\\/]`)
 )
 
-func validToken(t string) bool { return tokenRE.MatchString(t) }
+// validToken accepts any non-empty token without control characters. The
+// spec's format (22–64 characters of [A-Za-z0-9_-]) binds the terminal that
+// makes the token, not programs; the token only goes into the mac and is
+// never sent, so a stricter check adds no safety and would stop every
+// report if a terminal changed its format.
+func validToken(t string) bool { return t != "" && !hasControls(t) }
 
 func hasControls(s string) bool { return controlsRE.MatchString(s) }
 

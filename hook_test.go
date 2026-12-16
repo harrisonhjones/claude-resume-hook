@@ -68,8 +68,8 @@ func TestReportSeqRejects(t *testing.T) {
 	if _, err := reportSeq(tok, 1, 1, []string{"claude"}, "relative"); err == nil {
 		t.Error("relative cwd accepted")
 	}
-	if _, err := reportSeq("short", 1, 1, []string{"claude"}, ""); err == nil {
-		t.Error("bad token accepted")
+	if _, err := reportSeq("tok\nen", 1, 1, []string{"claude"}, ""); err == nil {
+		t.Error("token with control char accepted")
 	}
 	if _, err := reportSeq(tok, 1, 1, []string{"claude", strings.Repeat("x", 2000)}, ""); err == nil {
 		t.Error("oversize accepted")
@@ -231,6 +231,17 @@ func TestDeliberateEnd(t *testing.T) {
 	} {
 		if deliberateEnd[reason] != want {
 			t.Errorf("deliberateEnd[%q] = %v, want %v", reason, !want, want)
+		}
+	}
+}
+
+func TestValidToken(t *testing.T) {
+	for tk, want := range map[string]bool{
+		tok: true, "short": true, "a.b+c/d=": true, strings.Repeat("x", 100): true,
+		"": false, "a\x1bb": false, "a\x7f": false,
+	} {
+		if got := validToken(tk); got != want {
+			t.Errorf("validToken(%q) = %v, want %v", tk, got, want)
 		}
 	}
 }
