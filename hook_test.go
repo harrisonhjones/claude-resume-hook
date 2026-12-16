@@ -245,3 +245,14 @@ func TestValidToken(t *testing.T) {
 		}
 	}
 }
+
+func TestHasControls(t *testing.T) {
+	for s, want := range map[string]bool{
+		`C:\proj`: false, "héllo ✋": false, "Â": false,
+		"a\tb": true, "a\x7f": true, "a\u0085": true, "a\u009b": true, "a\xffb": true,
+	} {
+		if got := hasControls(s); got != want {
+			t.Errorf("hasControls(%q) = %v, want %v", s, got, want)
+		}
+	}
+}
