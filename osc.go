@@ -10,7 +10,7 @@ import (
 	"strings"
 )
 
-// Limits and validation rules herdr-core applies to OSC 7577 reports.
+// OSC 7577 limits and validation rules for reports.
 const (
 	maxSeqBytes = 2048
 	maxArgv     = 64

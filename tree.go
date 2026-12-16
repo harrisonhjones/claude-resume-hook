@@ -52,6 +52,11 @@ func isClaude(name string) bool {
 	return n == "claude" || n == "claude.exe"
 }
 
+// Windows has no session leaders, so the terminal's first process is found
+// through herdr-core's process layout: its holder (`herdr-core hold`) is the
+// parent of every terminal's first process, and restored terminals add a
+// launcher (`herdr-core __resume`). Other OSC 7577 terminals on Windows are
+// not recognized yet.
 func isHerdrCore(name string) bool {
 	n := strings.ToLower(name)
 	return n == "herdr-core" || n == "herdr-core.exe"

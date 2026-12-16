@@ -1,7 +1,7 @@
 // Command claude-resume-hook is a Claude Code SessionStart/SessionEnd hook
-// that reports, through herdr-core's signed OSC 7577 sequence, how to resume
-// the running Claude session, so herdr-core can relaunch it after the
-// terminal is lost (reboot, crash, holder death).
+// that reports how to resume the running Claude session with a signed
+// OSC 7577 sequence, so a terminal that supports OSC 7577 (such as
+// herdr-core) can relaunch it after the terminal is lost (reboot, crash).
 //
 // Usage (from Claude Code hooks): claude-resume-hook start|end
 // The hook payload arrives as JSON on stdin. It always exits 0.
@@ -45,7 +45,7 @@ func main() {
 func run(event string, stdin io.Reader) {
 	token := os.Getenv("OSC7577_TOKEN")
 	if token == "" {
-		return // not a herdr-core terminal (or one older than 0.1.23)
+		return // not in a terminal that supports OSC 7577
 	}
 	if event != "start" && event != "end" {
 		logf("unknown event %q", event)

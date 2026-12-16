@@ -1,10 +1,11 @@
 # claude-resume-hook
 
-A Claude Code hook that lets herdr-core (0.1.23 and later) bring Claude sessions back
-after a terminal is lost to a reboot, a crash, or its holder process dying.
+A Claude Code hook that speaks OSC 7577, so a terminal that supports it can bring Claude sessions back after the
+terminal is lost to a reboot or a crash.
 
-herdr-core relaunches a kept terminal's program only if the program reported, ahead of time, how to resume itself, with
-a signed OSC 7577 escape sequence. Claude Code doesn't send one, so this hook does it on Claude's behalf:
+With OSC 7577, a program tells its terminal, ahead of time and with a signed escape sequence, how to resume itself; the
+terminal relaunches that command if the terminal is lost. Claude Code doesn't send one, so this hook does it on
+Claude's behalf:
 
 | Event | What the hook does |
 |---|---|
@@ -12,8 +13,12 @@ a signed OSC 7577 escape sequence. Claude Code doesn't send one, so this hook do
 | SessionEnd, reason `prompt_input_exit`, `logout`, or `clear` | Sends a clear: the person ended it, so the terminal comes back as a plain shell |
 | Any other SessionEnd (signal, shutdown, crash) | Does nothing, so the report survives and the session comes back |
 
-It only acts inside herdr-core terminals (the `OSC7577_TOKEN` environment variable is set), always exits 0, and takes
-tens of milliseconds.
+It only acts in terminals that support OSC 7577 (the `OSC7577_TOKEN` environment variable is set), always exits 0,
+and takes tens of milliseconds.
+
+**Terminal support.** The report itself is plain OSC 7577. Finding which process owns the report is terminal-neutral
+on Linux, but on Windows it currently relies on herdr-core's process layout (see How it works), so on Windows the hook
+works only in herdr-core (0.1.23 and later).
 
 ## Install (Windows)
 
@@ -39,8 +44,8 @@ On Linux, `go build -o ~/.local/bin/claude-resume-hook .` and register the same 
 1. **Find the Claude** (`tree.go`). Walk up from the hook process, skip non-Claude processes, and take the first unbroken
    run of `claude`/`claude.exe` processes. The top of the run must be the terminal's first process or directly under it,
    otherwise it's a nested Claude (for example `claude -p` from a tool) and the hook does nothing.
-   - Windows: the terminal's first process is a child of `herdr-core hold`. `herdr-core __resume` launchers (present in
-     restored terminals) are skipped.
+   - Windows (herdr-core-specific): Windows has no session leaders, so the terminal's first process is found as a child
+     of `herdr-core hold`. `herdr-core __resume` launchers (present in restored terminals) are skipped.
    - Linux: the terminal's first process is the session leader.
 2. **Pick the owner**: the terminal's first process. That's the shell when Claude runs under one (it outlives Claude),
    otherwise Claude.
@@ -72,12 +77,13 @@ Every report, clear, kept record, and failure is logged with the session id, own
 
 ## Verify
 
-herdr-core's `terminals.json` (Windows: `%LOCALAPPDATA%\herdr-core\default\terminals.json`) shows each terminal's
-`resume.words`: one record per owner pid with `argv` and `reported_cwd`. After a clear, the record's `argv` is empty.
+Check the terminal's stored resume records. In herdr-core, `terminals.json` (Windows:
+`%LOCALAPPDATA%\herdr-core\default\terminals.json`) shows each terminal's `resume.words`: one record per owner pid with
+`argv` and `reported_cwd`. After a clear, the record's `argv` is empty.
 
 ## Limits
 
-- Terminals created before herdr-core 0.1.23 have no token. Reopen them.
+- Terminals without an `OSC7577_TOKEN` (in herdr-core, those created before 0.1.23) can't receive reports. Reopen them.
 - Sessions already running when the hook is installed report at their next start event (`/clear`, compact, resume).
-- A Claude that exits while its shell lives on isn't a lost terminal, so herdr-core won't restore it.
+- A Claude that exits while its shell lives on isn't a lost terminal, so the terminal won't restore it.
 - The Linux code builds and passes the unit tests, but hasn't been run on a Linux machine yet.
