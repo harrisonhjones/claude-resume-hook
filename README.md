@@ -9,7 +9,7 @@ Claude's behalf:
 
 | Event | What the hook does |
 |---|---|
-| SessionStart (startup, resume, `/clear`, compact) | Reports `<claude> --resume <session id>` and the session's folder |
+| SessionStart (startup, resume, `/clear`, compact) | Reports `<claude> <options> --resume <session id>` and the session's folder |
 | SessionEnd, reason `prompt_input_exit` or `logout` | Sends a clear: the person ended it, so the terminal comes back as a plain shell |
 | Any other SessionEnd (`/clear`, signal, shutdown, crash) | Does nothing, so the report survives and the session comes back. After `/clear`, the new session's report replaces it |
 
@@ -52,10 +52,18 @@ On Linux, `go build -o ~/.local/bin/claude-resume-hook .` and register the same 
    - Linux: the terminal's first process is the session leader.
 2. **Pick the owner**: the terminal's first process. That's the shell when Claude runs under one (it outlives Claude),
    otherwise Claude.
-3. **Build the command**: `<claude> --resume <session id>`, nothing else. The flags Claude was started with (model,
-   permission mode, settings, added folders) are not carried over: telling flag values apart from the opening prompt
-   would need a copy of Claude's CLI definition that goes stale as the CLI changes. Sessions started with `-p`/`--print`
-   or `--no-session-persistence` report nothing (`argv.go`).
+3. **Build the command**: `<claude> <carried options> --resume <session id>` (`argv.go`).
+   - Carried options come from a short allowlist of options that shape the session: model, effort, permission mode and
+     `--dangerously-skip-permissions`, settings, agents, plugins, MCP configs, tool lists, added folders, and name.
+     Both `--opt value` and `--opt=value` are kept.
+   - Any other option is dropped and the words after it are skipped like prompt words, so a stale allowlist only drops
+     an option. The log names each dropped option (name only, since a value may be a secret). Options that pick a
+     session (`--resume`, `--continue`, `--session-id`, `--fork-session`) or a worktree are never carried.
+   - The allowlist can be changed without a new release; see [Carried options](#carried-options).
+   - If the report with carried options is over the OSC 7577 limits (2048 bytes, 64 arguments) or has a control
+     character, the hook sends `<claude> --resume <session id>` alone: a report the terminal rejects would remove the
+     record.
+   - Sessions started with `-p`/`--print` or `--no-session-persistence` report nothing.
    - Program path: Windows uses the command line's first argument if it's absolute, named `claude.exe`, and exists, then
      the image path under the same checks, otherwise `claude.exe`. This avoids recording a `claude.exe.bak` left by an
      auto-update. Linux uses the first argument if absolute, otherwise `claude`.
@@ -69,6 +77,44 @@ On Linux, `go build -o ~/.local/bin/claude-resume-hook .` and register the same 
 
 Subagent events (payload has `agent_id`) and payloads without a `session_id` are ignored. A UTF-8 BOM on the payload is
 stripped.
+
+**Token hiding.** OSC 7577 asks a reporter to keep the token from the programs it starts, so they can't report in its
+place. On every start event the hook appends `unset OSC7577_TOKEN` to `$CLAUDE_ENV_FILE`, which Claude sources before
+each Bash tool command. The hook itself still gets the token (hooks run with Claude's own environment). PowerShell tool
+commands, MCP servers, and other hooks still inherit it.
+
+## Carried options
+
+The built-in allowlist is in `argv.go`. To change it without a new release, for example when a Claude update adds an
+option you want carried or removes one on the list, create `options.json`:
+
+- Windows: `%LOCALAPPDATA%\claude-resume-hook\options.json`
+- Linux: `$XDG_CONFIG_HOME/claude-resume-hook/options.json` (default `~/.config/…`)
+- Override with `CLAUDE_RESUME_HOOK_OPTIONS`.
+
+```json
+{
+  "add":    { "flag": ["--new-flag"], "one": ["--new-value-opt"], "many": ["--new-list-opt"], "noReport": [] },
+  "remove": { "one": ["--name", "-n"] }
+}
+```
+
+| List | Options that | Example |
+|---|---|---|
+| `flag` | never take a value | `--verbose` |
+| `one` | take one value, `--opt v` or `--opt=v` | `--model` |
+| `many` | take every following word up to the next option | `--add-dir a b` |
+| `noReport` | make the session not worth reporting | `--print` |
+
+- Removals apply first, then additions. Adding a name to one list takes it out of the others.
+- Built-in `noReport` entries can't be removed, and options that pick a session or a worktree can't be added to a
+  carry list. Those entries are skipped with a warning.
+- The file is read on every start event, so a change applies from the next session start (or `/clear`). A missing file
+  changes nothing; an unreadable or invalid one leaves the built-in lists. Problems go to the log.
+- `claude-resume-hook options` prints the file's path, any warnings, and the lists in effect.
+
+When a restored session comes back without an option, look for `dropped options not in the allowlist` in the log.
+When it fails with "unknown option", remove that option.
 
 ## Logs
 
@@ -90,3 +136,5 @@ Check the terminal's stored resume records. In herdr-core, `terminals.json` (Win
 - Sessions already running when the hook is installed report at their next start event (`/clear`, compact, resume).
 - A Claude that exits while its shell lives on isn't a lost terminal, so the terminal won't restore it.
 - The Linux code builds and passes the unit tests, but hasn't been run on a Linux machine yet.
+- If a Claude update removes or renames an allowlisted option, a session started with it fails to resume ("unknown
+  option") until that option is removed in `options.json` or `argv.go`.

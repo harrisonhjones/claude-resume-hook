@@ -5,6 +5,9 @@
 //
 // Usage (from Claude Code hooks): claude-resume-hook start|end
 // The hook payload arrives as JSON on stdin. It always exits 0.
+//
+// claude-resume-hook options prints the start options it carries into the
+// resume command, after any changes in options.json.
 package main
 
 import (
@@ -14,6 +17,7 @@ import (
 	"io"
 	"os"
 	"runtime"
+	"strings"
 	"time"
 )
 
@@ -41,6 +45,10 @@ func main() {
 	if len(os.Args) > 1 {
 		event = os.Args[1]
 	}
+	if event == "options" {
+		printOptions(os.Stdout)
+		return
+	}
 	run(event, os.Stdin)
 }
 
@@ -52,6 +60,11 @@ func run(event string, stdin io.Reader) {
 	if event != "start" && event != "end" {
 		logf("unknown event %q", event)
 		return
+	}
+	if event == "start" {
+		if err := hideToken(os.Getenv("CLAUDE_ENV_FILE")); err != nil {
+			logf("start: hide token from tool shells: %v", err)
+		}
 	}
 	raw, err := io.ReadAll(io.LimitReader(stdin, 1<<20))
 	if err != nil {
@@ -72,7 +85,7 @@ func run(event string, stdin io.Reader) {
 		return // a subagent's event; leave the main session's report alone
 	}
 	if !validToken(token) {
-		logf("%s: session=%s: malformed OSC7577_TOKEN", event, in.SessionID)
+		logf("%s: session=%s: OSC7577_TOKEN is empty or has control characters; no report", event, in.SessionID)
 		return
 	}
 	term := os.Getenv("HC_TERMINAL_ID")
@@ -104,7 +117,11 @@ func run(event string, stdin io.Reader) {
 		seq, err = clearSeq(token, loc.Owner.PID, now)
 		what = "clear (reason=" + in.Reason + ")"
 	} else {
-		argv, ok, berr := resumeArgv(t, loc, in.SessionID)
+		opts, warn := loadOptions(optionsPath())
+		for _, w := range warn {
+			logf("start: %s: options.json: %s", tag, w)
+		}
+		argv, dropped, ok, berr := resumeArgv(t, loc, in.SessionID, opts)
 		if berr != nil {
 			logf("start: %s: %v", tag, berr)
 			return
@@ -113,11 +130,25 @@ func run(event string, stdin io.Reader) {
 			logf("start: %s: not resumable (print mode or no persistence); no report", tag)
 			return
 		}
+		if len(dropped) > 0 {
+			logf("start: %s: dropped options not in the allowlist (add them to options.json to carry them): %s",
+				tag, strings.Join(dropped, ", "))
+		}
 		cwd := ""
 		if isAbsPath(in.Cwd) {
 			cwd = in.Cwd
 		}
 		seq, err = reportSeq(token, loc.Owner.PID, now, argv, cwd)
+		if bare := argv[:1:1]; err != nil && len(argv) > 3 {
+			// The carried options don't fit (or have a control character):
+			// a report the terminal rejects would remove the owner's records,
+			// so resume without them rather than send nothing.
+			bare = append(bare, "--resume", in.SessionID)
+			if s, e := reportSeq(token, loc.Owner.PID, now, bare, cwd); e == nil {
+				logf("start: %s: dropped carried options: %v", tag, err)
+				seq, err, argv = s, nil, bare
+			}
+		}
 		what = fmt.Sprintf("report (source=%s) argv=%q cwd=%q", in.Source, argv, cwd)
 	}
 	if err != nil {
@@ -137,20 +168,43 @@ func run(event string, stdin io.Reader) {
 }
 
 // resumeArgv builds the resume command for the top Claude: its program path,
-// then --resume and the session id.
-func resumeArgv(t *Table, loc *Located, sessionID string) ([]string, bool, error) {
+// the allowlisted options it was started with, then --resume and the
+// session id.
+func resumeArgv(t *Table, loc *Located, sessionID string, opts *optionSet) (argv, dropped []string, ok bool, err error) {
 	args := t.argsOf(loc.Top.PID)
 	if len(args) == 0 {
-		return nil, false, fmt.Errorf("could not read command line of pid %d", loc.Top.PID)
+		return nil, nil, false, fmt.Errorf("could not read command line of pid %d", loc.Top.PID)
 	}
-	if !resumable(args[1:]) {
-		return nil, false, nil
+	carried, dropped, ok := opts.carriedArgs(args[1:])
+	if !ok {
+		return nil, nil, false, nil
 	}
 	prog := programPath(runtime.GOOS, args[0], imagePath(loc.Top.PID), fileExists)
-	return []string{prog, "--resume", sessionID}, true, nil
+	argv = append([]string{prog}, carried...)
+	return append(argv, "--resume", sessionID), dropped, true, nil
 }
 
 func fileExists(p string) bool {
 	st, err := os.Stat(p)
 	return err == nil && !st.IsDir()
+}
+
+// hideToken appends `unset OSC7577_TOKEN` to Claude's SessionStart env file,
+// which Claude sources before each Bash tool command. Programs started
+// there then can't report in Claude's place, as OSC 7577 asks of a reporter's
+// children. The hook keeps the token: hooks get Claude's own environment.
+// PowerShell tool commands, MCP servers, and other hooks still inherit it.
+func hideToken(envFile string) error {
+	if envFile == "" {
+		return nil // not a SessionStart hook, or an older Claude Code
+	}
+	f, err := os.OpenFile(envFile, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = f.WriteString("\nunset OSC7577_TOKEN\n")
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	return err
 }

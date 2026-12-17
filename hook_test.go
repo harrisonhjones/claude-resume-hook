@@ -4,29 +4,106 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
 
 const sid = "0b6f1c1e-9a43-4f7e-8d2a-3f0c5b7e9d11"
 
-func TestResumable(t *testing.T) {
+func TestCarriedArgs(t *testing.T) {
+	no := []string(nil)
 	cases := []struct {
-		in   []string
-		want bool
+		in     []string
+		want   []string
+		report bool
 	}{
-		{nil, true},
-		{[]string{"fix the bug"}, true},
-		{[]string{"--model", "opus", "-n", "slug", "-c"}, true},
-		{[]string{"-p", "hi"}, false},
-		{[]string{"--model", "x", "--print"}, false},
-		{[]string{"--print=true"}, false},
-		{[]string{"--no-session-persistence"}, false},
-		{[]string{"--", "-p"}, true},
+		{nil, no, true},
+		{[]string{"fix the bug"}, no, true},
+		// Both value forms; session pickers dropped with their values.
+		{[]string{"--model", "opus", "-n", "slug", "-c"}, []string{"--model", "opus", "-n", "slug"}, true},
+		{[]string{"--model=opus", "--settings=s.json", "hi"}, []string{"--model=opus", "--settings=s.json"}, true},
+		{[]string{"--resume", sid, "--session-id", sid, "--fork-session", "--worktree", "w"}, no, true},
+		{[]string{"-r", "--continue", "--from-pr=3", "--effort", "high"}, []string{"--effort", "high"}, true},
+		// Unlisted options are dropped and their values skipped as prompt words.
+		{[]string{"--append-system-prompt", "be terse", "--model", "x"}, []string{"--model", "x"}, true},
+		{[]string{"--brand-new-flag=1", "--verbose"}, []string{"--verbose"}, true},
+		// Variadic options take words up to the next option.
+		{[]string{"--add-dir", "a", "b", "--ide", "c"}, []string{"--add-dir", "a", "b", "--ide"}, true},
+		{[]string{"--mcp-config=m.json", "n.json"}, []string{"--mcp-config=m.json", "n.json"}, true},
+		// A required value may start with a dash.
+		{[]string{"--name", "-x", "--dangerously-skip-permissions"}, []string{"--name", "-x", "--dangerously-skip-permissions"}, true},
+		// A flag given a value isn't carried; a dangling value option isn't either.
+		{[]string{"--verbose=true", "--model"}, no, true},
+		{[]string{"--", "--model", "x"}, no, true},
+		{[]string{"-p", "hi"}, nil, false},
+		{[]string{"--model", "x", "--print"}, nil, false},
+		{[]string{"--print=true"}, nil, false},
+		{[]string{"--no-session-persistence"}, nil, false},
+		{[]string{"--", "-p"}, no, true},
 	}
 	for _, c := range cases {
-		if got := resumable(c.in); got != c.want {
-			t.Errorf("resumable(%q) = %v, want %v", c.in, got, c.want)
+		got, _, ok := defaultOptions().carriedArgs(c.in)
+		if ok != c.report || strings.Join(got, "\x00") != strings.Join(c.want, "\x00") {
+			t.Errorf("carriedArgs(%q) = %q, %v; want %q, %v", c.in, got, ok, c.want, c.report)
+		}
+	}
+}
+
+func TestCarriedArgsDropped(t *testing.T) {
+	// Unknown options, and a flag given a value, are reported by name only (a
+	// value may be a secret). Session pickers are expected drops: not reported.
+	_, dropped, _ := defaultOptions().carriedArgs([]string{
+		"--new-flag", "v", "--api-key=secret", "--resume", sid, "-c", "--model", "x", "--verbose=true", "prompt"})
+	if got, want := strings.Join(dropped, ","), "--new-flag,--api-key,--verbose"; got != want {
+		t.Errorf("dropped = %q, want %q", got, want)
+	}
+}
+
+func TestLoadOptions(t *testing.T) {
+	dir := t.TempDir()
+	write := func(s string) string {
+		p := filepath.Join(dir, "options.json")
+		if err := os.WriteFile(p, []byte(s), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+
+	// Missing file: the defaults, no warnings.
+	o, warn := loadOptions(filepath.Join(dir, "missing.json"))
+	if len(warn) != 0 || !o.One["--model"] {
+		t.Fatalf("missing file: warn=%q", warn)
+	}
+
+	// Add, remove, and move between lists; refusals come back as warnings.
+	o, warn = loadOptions(write("\xef\xbb\xbf" + `{
+		"add": {"flag": ["--name", "--brand-new"], "many": ["--files"], "one": ["--resume", "bad name", "--x=1"], "noReport": ["--headless"]},
+		"remove": {"one": ["--model"], "noReport": ["-p"]}
+	}`))
+	if !o.Flag["--name"] || o.One["--name"] || !o.Flag["--brand-new"] || !o.Many["--files"] {
+		t.Error("additions not applied")
+	}
+	if o.One["--model"] || !o.NoReport["-p"] || !o.NoReport["--headless"] || o.One["--resume"] {
+		t.Error("removals or refusals not applied")
+	}
+	if len(warn) != 4 {
+		t.Errorf("want 4 warnings (--resume, bad name, --x=1, -p), got %q", warn)
+	}
+	if args, _, ok := o.carriedArgs([]string{"--name", "--model", "m", "--files", "a", "b"}); !ok ||
+		strings.Join(args, " ") != "--name --files a b" {
+		t.Errorf("carried with options.json = %q", args)
+	}
+	if _, _, ok := o.carriedArgs([]string{"--headless"}); ok {
+		t.Error("added noReport entry still reported")
+	}
+
+	// Invalid files leave the defaults and say why.
+	for _, bad := range []string{`{"add": {"flg": ["--x"]}}`, `{"add": `, `{} {}`, `[]`} {
+		o, warn = loadOptions(write(bad))
+		if len(warn) != 1 || !o.One["--model"] || o.Flag["--x"] {
+			t.Errorf("%s: warn=%q", bad, warn)
 		}
 	}
 }
@@ -68,8 +145,8 @@ func TestReportSeqRejects(t *testing.T) {
 	if _, err := reportSeq(tok, 1, 1, []string{"claude"}, "relative"); err == nil {
 		t.Error("relative cwd accepted")
 	}
-	if _, err := reportSeq("short", 1, 1, []string{"claude"}, ""); err == nil {
-		t.Error("bad token accepted")
+	if _, err := reportSeq("tok\nen", 1, 1, []string{"claude"}, ""); err == nil {
+		t.Error("token with control char accepted")
 	}
 	if _, err := reportSeq(tok, 1, 1, []string{"claude", strings.Repeat("x", 2000)}, ""); err == nil {
 		t.Error("oversize accepted")
@@ -232,5 +309,44 @@ func TestDeliberateEnd(t *testing.T) {
 		if deliberateEnd[reason] != want {
 			t.Errorf("deliberateEnd[%q] = %v, want %v", reason, !want, want)
 		}
+	}
+}
+
+func TestValidToken(t *testing.T) {
+	for tk, want := range map[string]bool{
+		tok: true, "short": true, "a.b+c/d=": true, strings.Repeat("x", 100): true,
+		"": false, "a\x1bb": false, "a\x7f": false,
+	} {
+		if got := validToken(tk); got != want {
+			t.Errorf("validToken(%q) = %v, want %v", tk, got, want)
+		}
+	}
+}
+
+func TestHasControls(t *testing.T) {
+	for s, want := range map[string]bool{
+		`C:\proj`: false, "héllo ✋": false, "Â": false,
+		"a\tb": true, "a\x7f": true, "a\u0085": true, "a\u009b": true, "a\xffb": true,
+	} {
+		if got := hasControls(s); got != want {
+			t.Errorf("hasControls(%q) = %v, want %v", s, got, want)
+		}
+	}
+}
+
+func TestHideToken(t *testing.T) {
+	if err := hideToken(""); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(t.TempDir(), "env.sh")
+	if err := os.WriteFile(p, []byte("export A=1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := hideToken(p); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(p)
+	if want := "export A=1\nunset OSC7577_TOKEN\n"; string(b) != want {
+		t.Fatalf("env file = %q, want %q", b, want)
 	}
 }
