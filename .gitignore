@@ -1,3 +1,4 @@
 bin/
 /claude-resume-hook
 /claude-resume-hook.exe
+dist/

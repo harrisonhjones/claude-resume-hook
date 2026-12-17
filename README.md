@@ -39,6 +39,20 @@ Then add to `~/.claude/settings.json` (forward slashes: Claude Code runs hooks t
 
 On Linux, `go build -o ~/.local/bin/claude-resume-hook .` and register the same two commands.
 
+Prebuilt binaries for Linux and Windows (amd64 and arm64) are attached to each
+[release](https://github.com/harrisonhjones/claude-resume-hook/releases), with `checksums.txt`.
+
+## CI and releases
+
+- **CI** (`.github/workflows/ci.yml`) runs on every pull request: `gofmt`, `go vet` and staticcheck for both Linux and
+  Windows, `go test` on Ubuntu and Windows, and a build of every release binary (`scripts/build.sh`, uploaded as an
+  artifact).
+- **Releases** (`.github/workflows/on-push-to-main.yml`): each push to `main` runs CI, then tags the next version from
+  the Conventional Commit messages (`feat` → minor, `!`/`BREAKING` → major, anything else → patch) and publishes a
+  GitHub Release with the binaries, `checksums.txt`, and notes from `scripts/release-notes.sh`. Pushing a `vX.Y.Z` tag
+  releases that exact version. Nothing is released until a first tag exists.
+- Dependabot keeps the pinned actions and Go modules current, weekly.
+
 ## How it works
 
 1. **Find the Claude** (`tree.go`). Walk up from the hook process, skip non-Claude processes, and take the first unbroken
