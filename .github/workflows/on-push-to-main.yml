@@ -70,7 +70,7 @@ jobs:
         if: >-
           !steps.headtag.outputs.tag && steps.headtag.outputs.seeded && github.ref_type != 'tag'
           && github.event_name != 'workflow_dispatch'
-        uses: mathieudutour/github-tag-action@a22cf08638b34d5badda920f9daf6e72c477b07b # v6.2
+        uses: mathieudutour/github-tag-action@af99e60ce8132224b8e6ebab5023449fe256ed46 # v7.0.0
         with:
           # Deliberately the default GITHUB_TOKEN: tags it pushes do NOT trigger
           # workflows, which is what stops the `tags:` trigger from cutting a second
