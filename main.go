@@ -61,6 +61,11 @@ func run(event string, stdin io.Reader) {
 		logf("unknown event %q", event)
 		return
 	}
+	if event == "start" {
+		if err := hideToken(os.Getenv("CLAUDE_ENV_FILE")); err != nil {
+			logf("start: hide token from tool shells: %v", err)
+		}
+	}
 	raw, err := io.ReadAll(io.LimitReader(stdin, 1<<20))
 	if err != nil {
 		logf("%s: read stdin: %v", event, err)
@@ -182,4 +187,24 @@ func resumeArgv(t *Table, loc *Located, sessionID string, opts *optionSet) (argv
 func fileExists(p string) bool {
 	st, err := os.Stat(p)
 	return err == nil && !st.IsDir()
+}
+
+// hideToken appends `unset OSC7577_TOKEN` to Claude's SessionStart env file,
+// which Claude sources before each Bash tool command. Programs started
+// there then can't report in Claude's place, as OSC 7577 asks of a reporter's
+// children. The hook keeps the token: hooks get Claude's own environment.
+// PowerShell tool commands, MCP servers, and other hooks still inherit it.
+func hideToken(envFile string) error {
+	if envFile == "" {
+		return nil // not a SessionStart hook, or an older Claude Code
+	}
+	f, err := os.OpenFile(envFile, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = f.WriteString("\nunset OSC7577_TOKEN\n")
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	return err
 }

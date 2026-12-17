@@ -333,3 +333,20 @@ func TestHasControls(t *testing.T) {
 		}
 	}
 }
+
+func TestHideToken(t *testing.T) {
+	if err := hideToken(""); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(t.TempDir(), "env.sh")
+	if err := os.WriteFile(p, []byte("export A=1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := hideToken(p); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(p)
+	if want := "export A=1\nunset OSC7577_TOKEN\n"; string(b) != want {
+		t.Fatalf("env file = %q, want %q", b, want)
+	}
+}

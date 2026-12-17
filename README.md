@@ -78,6 +78,11 @@ On Linux, `go build -o ~/.local/bin/claude-resume-hook .` and register the same 
 Subagent events (payload has `agent_id`) and payloads without a `session_id` are ignored. A UTF-8 BOM on the payload is
 stripped.
 
+**Token hiding.** OSC 7577 asks a reporter to keep the token from the programs it starts, so they can't report in its
+place. On every start event the hook appends `unset OSC7577_TOKEN` to `$CLAUDE_ENV_FILE`, which Claude sources before
+each Bash tool command. The hook itself still gets the token (hooks run with Claude's own environment). PowerShell tool
+commands, MCP servers, and other hooks still inherit it.
+
 ## Carried options
 
 The built-in allowlist is in `argv.go`. To change it without a new release, for example when a Claude update adds an
