@@ -4,6 +4,8 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -42,9 +44,66 @@ func TestCarriedArgs(t *testing.T) {
 		{[]string{"--", "-p"}, no, true},
 	}
 	for _, c := range cases {
-		got, ok := carriedArgs(c.in)
+		got, _, ok := defaultOptions().carriedArgs(c.in)
 		if ok != c.report || strings.Join(got, "\x00") != strings.Join(c.want, "\x00") {
 			t.Errorf("carriedArgs(%q) = %q, %v; want %q, %v", c.in, got, ok, c.want, c.report)
+		}
+	}
+}
+
+func TestCarriedArgsDropped(t *testing.T) {
+	// Unknown options, and a flag given a value, are reported by name only (a
+	// value may be a secret). Session pickers are expected drops: not reported.
+	_, dropped, _ := defaultOptions().carriedArgs([]string{
+		"--new-flag", "v", "--api-key=secret", "--resume", sid, "-c", "--model", "x", "--verbose=true", "prompt"})
+	if got, want := strings.Join(dropped, ","), "--new-flag,--api-key,--verbose"; got != want {
+		t.Errorf("dropped = %q, want %q", got, want)
+	}
+}
+
+func TestLoadOptions(t *testing.T) {
+	dir := t.TempDir()
+	write := func(s string) string {
+		p := filepath.Join(dir, "options.json")
+		if err := os.WriteFile(p, []byte(s), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+
+	// Missing file: the defaults, no warnings.
+	o, warn := loadOptions(filepath.Join(dir, "missing.json"))
+	if len(warn) != 0 || !o.One["--model"] {
+		t.Fatalf("missing file: warn=%q", warn)
+	}
+
+	// Add, remove, and move between lists; refusals come back as warnings.
+	o, warn = loadOptions(write("\xef\xbb\xbf" + `{
+		"add": {"flag": ["--name", "--brand-new"], "many": ["--files"], "one": ["--resume", "bad name", "--x=1"], "noReport": ["--headless"]},
+		"remove": {"one": ["--model"], "noReport": ["-p"]}
+	}`))
+	if !o.Flag["--name"] || o.One["--name"] || !o.Flag["--brand-new"] || !o.Many["--files"] {
+		t.Error("additions not applied")
+	}
+	if o.One["--model"] || !o.NoReport["-p"] || !o.NoReport["--headless"] || o.One["--resume"] {
+		t.Error("removals or refusals not applied")
+	}
+	if len(warn) != 4 {
+		t.Errorf("want 4 warnings (--resume, bad name, --x=1, -p), got %q", warn)
+	}
+	if args, _, ok := o.carriedArgs([]string{"--name", "--model", "m", "--files", "a", "b"}); !ok ||
+		strings.Join(args, " ") != "--name --files a b" {
+		t.Errorf("carried with options.json = %q", args)
+	}
+	if _, _, ok := o.carriedArgs([]string{"--headless"}); ok {
+		t.Error("added noReport entry still reported")
+	}
+
+	// Invalid files leave the defaults and say why.
+	for _, bad := range []string{`{"add": {"flg": ["--x"]}}`, `{"add": `, `{} {}`, `[]`} {
+		o, warn = loadOptions(write(bad))
+		if len(warn) != 1 || !o.One["--model"] || o.Flag["--x"] {
+			t.Errorf("%s: warn=%q", bad, warn)
 		}
 	}
 }

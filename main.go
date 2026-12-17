@@ -5,6 +5,9 @@
 //
 // Usage (from Claude Code hooks): claude-resume-hook start|end
 // The hook payload arrives as JSON on stdin. It always exits 0.
+//
+// claude-resume-hook options prints the start options it carries into the
+// resume command, after any changes in options.json.
 package main
 
 import (
@@ -14,6 +17,7 @@ import (
 	"io"
 	"os"
 	"runtime"
+	"strings"
 	"time"
 )
 
@@ -40,6 +44,10 @@ func main() {
 	event := ""
 	if len(os.Args) > 1 {
 		event = os.Args[1]
+	}
+	if event == "options" {
+		printOptions(os.Stdout)
+		return
 	}
 	run(event, os.Stdin)
 }
@@ -104,7 +112,11 @@ func run(event string, stdin io.Reader) {
 		seq, err = clearSeq(token, loc.Owner.PID, now)
 		what = "clear (reason=" + in.Reason + ")"
 	} else {
-		argv, ok, berr := resumeArgv(t, loc, in.SessionID)
+		opts, warn := loadOptions(optionsPath())
+		for _, w := range warn {
+			logf("start: %s: options.json: %s", tag, w)
+		}
+		argv, dropped, ok, berr := resumeArgv(t, loc, in.SessionID, opts)
 		if berr != nil {
 			logf("start: %s: %v", tag, berr)
 			return
@@ -112,6 +124,10 @@ func run(event string, stdin io.Reader) {
 		if !ok {
 			logf("start: %s: not resumable (print mode or no persistence); no report", tag)
 			return
+		}
+		if len(dropped) > 0 {
+			logf("start: %s: dropped options not in the allowlist (add them to options.json to carry them): %s",
+				tag, strings.Join(dropped, ", "))
 		}
 		cwd := ""
 		if isAbsPath(in.Cwd) {
@@ -149,18 +165,18 @@ func run(event string, stdin io.Reader) {
 // resumeArgv builds the resume command for the top Claude: its program path,
 // the allowlisted options it was started with, then --resume and the
 // session id.
-func resumeArgv(t *Table, loc *Located, sessionID string) ([]string, bool, error) {
+func resumeArgv(t *Table, loc *Located, sessionID string, opts *optionSet) (argv, dropped []string, ok bool, err error) {
 	args := t.argsOf(loc.Top.PID)
 	if len(args) == 0 {
-		return nil, false, fmt.Errorf("could not read command line of pid %d", loc.Top.PID)
+		return nil, nil, false, fmt.Errorf("could not read command line of pid %d", loc.Top.PID)
 	}
-	carried, ok := carriedArgs(args[1:])
+	carried, dropped, ok := opts.carriedArgs(args[1:])
 	if !ok {
-		return nil, false, nil
+		return nil, nil, false, nil
 	}
 	prog := programPath(runtime.GOOS, args[0], imagePath(loc.Top.PID), fileExists)
-	argv := append([]string{prog}, carried...)
-	return append(argv, "--resume", sessionID), true, nil
+	argv = append([]string{prog}, carried...)
+	return append(argv, "--resume", sessionID), dropped, true, nil
 }
 
 func fileExists(p string) bool {
