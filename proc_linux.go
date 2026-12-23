@@ -105,3 +105,17 @@ func writeVia(pid int, seq []byte) error {
 	}
 	return nil
 }
+
+// ownerEnvToken reads OSC7577_TOKEN from /proc/<pid>/environ. That file is the
+// environment the process started with (the kernel's copy of the initial
+// stack), so a variable the process later blanked or removed with setenv
+// still shows its original value. Reading needs the same user and
+// ptrace access, which a same-user process normally has.
+func ownerEnvToken(pid int) (string, error) {
+	b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/environ")
+	if err != nil {
+		return "", err
+	}
+	v, _ := lookupEntries(parseEnviron(b), tokenEnv, false)
+	return v, nil
+}
