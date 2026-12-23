@@ -108,8 +108,8 @@ To keep the token from PowerShell tool commands, MCP servers, and other hooks to
 ```
 
 Claude Code applies this to its own environment, so every program it starts sees an empty token, this hook included.
-When the hook's own `OSC7577_TOKEN` is empty (and `HC_TERMINAL_ID` is set, which marks a terminal that supports
-OSC 7577), it reads the token from the owner process instead: the terminal's first process, which started before Claude
+When the hook's own `OSC7577_TOKEN` is set but empty (as this setting leaves it; an unset variable means the terminal
+doesn't support OSC 7577), it reads the token from the owner process instead: the terminal's first process, which started before Claude
 could blank anything for it. A non-empty token in the hook's own environment is always used as before, so the setting
 is optional. The log notes `token read from owner process environment` and never the token.
 

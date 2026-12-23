@@ -54,12 +54,13 @@ func main() {
 }
 
 func run(event string, stdin io.Reader) {
-	token := os.Getenv(tokenEnv)
-	if token == "" && os.Getenv("HC_TERMINAL_ID") == "" {
-		return // not in a terminal that supports OSC 7577
+	// Unset means the terminal doesn't support OSC 7577. Set but empty means
+	// the user blanked it in settings.json (so Claude's tools don't inherit
+	// it); it's then read from the owner process (below).
+	token, ok := os.LookupEnv(tokenEnv)
+	if !ok {
+		return
 	}
-	// An empty token in a terminal's process may be a token the user blanked
-	// in settings.json; it's then read from the owner process (below).
 	if event != "start" && event != "end" {
 		logf("unknown event %q", event)
 		return
