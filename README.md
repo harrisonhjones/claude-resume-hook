@@ -13,7 +13,8 @@ Claude's behalf:
 | SessionEnd, reason `prompt_input_exit` or `logout` | Sends a clear: the person ended it, so the terminal comes back as a plain shell |
 | Any other SessionEnd (`/clear`, signal, shutdown, crash) | Does nothing, so the report survives and the session comes back. After `/clear`, the new session's report replaces it |
 
-It only acts in terminals that support OSC 7577 (the `OSC7577_TOKEN` environment variable is set), always exits 0,
+It only acts in terminals that support OSC 7577 (the `OSC7577_TOKEN` environment variable is set, or recoverable as
+[below](#hiding-the-token-from-every-tool-optional)), always exits 0,
 and takes tens of milliseconds.
 
 **Terminal support.** Nothing is specific to one terminal: the report is plain OSC 7577, and the report's owner is
@@ -96,6 +97,30 @@ stripped.
 place. On every start event the hook appends `unset OSC7577_TOKEN` to `$CLAUDE_ENV_FILE`, which Claude sources before
 each Bash tool command. The hook itself still gets the token (hooks run with Claude's own environment). PowerShell tool
 commands, MCP servers, and other hooks still inherit it.
+
+### Hiding the token from every tool (optional)
+
+To keep the token from PowerShell tool commands, MCP servers, and other hooks too, blank it in
+`~/.claude/settings.json`:
+
+```json
+"env": { "OSC7577_TOKEN": "" }
+```
+
+Claude Code applies this to its own environment, so every program it starts sees an empty token, this hook included.
+When the hook's own `OSC7577_TOKEN` is empty (and `HC_TERMINAL_ID` is set, which marks a terminal that supports
+OSC 7577), it reads the token from the owner process instead: the terminal's first process, which started before Claude
+could blank anything for it. A non-empty token in the hook's own environment is always used as before, so the setting
+is optional. The log notes `token read from owner process environment` and never the token.
+
+- Linux: `/proc/<owner>/environ`, the environment the owner started with.
+- Windows: the owner's process environment block (`NtQueryInformationProcess`, `ReadProcessMemory`), as the owner holds it
+  now. This needs the owner to run as the same user.
+- **Limit: when Claude itself is the owner** (the terminal runs `claude` directly, with no shell), Claude blanks its own
+  environment. On Linux the owner's startup environment still has the token, so this works. On Windows the block is
+  rewritten, so the token is gone and the hook can't sign: it logs that and sends nothing. Use the setting only where a
+  shell (or other wrapper) starts Claude on Windows, or leave it out and rely on the Bash-tool part above.
+- A 32-bit (WOW64) owner is read through its 64-bit environment block; this isn't verified.
 
 ## Carried options
 

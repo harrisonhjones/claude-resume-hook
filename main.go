@@ -13,6 +13,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -53,10 +54,12 @@ func main() {
 }
 
 func run(event string, stdin io.Reader) {
-	token := os.Getenv("OSC7577_TOKEN")
-	if token == "" {
+	token := os.Getenv(tokenEnv)
+	if token == "" && os.Getenv("HC_TERMINAL_ID") == "" {
 		return // not in a terminal that supports OSC 7577
 	}
+	// An empty token in a terminal's process may be a token the user blanked
+	// in settings.json; it's then read from the owner process (below).
 	if event != "start" && event != "end" {
 		logf("unknown event %q", event)
 		return
@@ -84,10 +87,6 @@ func run(event string, stdin io.Reader) {
 	if in.AgentID != "" {
 		return // a subagent's event; leave the main session's report alone
 	}
-	if !validToken(token) {
-		logf("%s: session=%s: OSC7577_TOKEN is empty or has control characters; no report", event, in.SessionID)
-		return
-	}
 	term := os.Getenv("HC_TERMINAL_ID")
 	tag := fmt.Sprintf("session=%s terminal=%s", in.SessionID, term)
 
@@ -110,6 +109,10 @@ func run(event string, stdin io.Reader) {
 		return
 	}
 	tag += fmt.Sprintf(" owner=%d(%s) top=%d", loc.Owner.PID, loc.Owner.Name, loc.Top.PID)
+	token, err = resolveToken(token, loc, tag, event)
+	if err != nil {
+		return
+	}
 	now := time.Now().Unix()
 
 	var seq, what string
@@ -207,4 +210,34 @@ func hideToken(envFile string) error {
 		err = cerr
 	}
 	return err
+}
+
+// resolveToken picks the signing token (see pickToken), checks it, and logs
+// what it can without ever logging the token. A terminal that gave the
+// shell no token (or one blanked and not recoverable) just gets no report.
+func resolveToken(own string, loc *Located, tag, event string) (string, error) {
+	token, src, err := pickToken(own, func() (string, error) { return ownerEnvToken(loc.Owner.PID) })
+	if err != nil {
+		logf("%s: %s: %v; no report", event, tag, err)
+		return "", err
+	}
+	if !validToken(token) {
+		if own == "" {
+			hint := ""
+			if isClaude(loc.Owner.Name) {
+				// Windows rewrites the environment block when Claude blanks the
+				// variable; there's nowhere left to read the token from.
+				hint = " (Claude is the owner, so it blanked its own copy; see README, \"Hiding the token from every tool\")"
+			}
+			logf("%s: %s: %s is empty in the hook's environment and in the owner process (pid %d)%s; no report",
+				event, tag, tokenEnv, loc.Owner.PID, hint)
+		} else {
+			logf("%s: %s: %s has control characters; no report", event, tag, tokenEnv)
+		}
+		return "", errors.New("invalid token")
+	}
+	if src != srcOwn {
+		logf("%s: %s: token read from %s", event, tag, src)
+	}
+	return token, nil
 }

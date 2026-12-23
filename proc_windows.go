@@ -156,3 +156,66 @@ func writeVia(pid int, seq []byte) error {
 	}
 	return nil
 }
+
+// ownerEnvToken reads OSC7577_TOKEN from another process's environment block
+// (PEB -> ProcessParameters -> Environment). It needs
+// PROCESS_QUERY_LIMITED_INFORMATION|PROCESS_VM_READ, which a same-user,
+// same-integrity process allows. The block is whatever the process holds now,
+// so a variable it blanked or removed with SetEnvironmentVariable is already
+// gone. A WOW64 (32-bit) target is read through its 64-bit PEB, which Windows
+// fills with the same startup environment; not verified.
+func ownerEnvToken(pid int) (string, error) {
+	entries, err := readEnvBlock(pid)
+	if err != nil {
+		return "", err
+	}
+	v, _ := lookupEntries(entries, tokenEnv, true)
+	return v, nil
+}
+
+const maxEnvBytes = 4 << 20 // an environment block is at most a few tens of KiB; cap the read
+
+func readEnvBlock(pid int) ([]string, error) {
+	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION|windows.PROCESS_VM_READ, false, uint32(pid))
+	if err != nil {
+		return nil, fmt.Errorf("open process: %w", err)
+	}
+	defer windows.CloseHandle(h)
+	var pbi windows.PROCESS_BASIC_INFORMATION
+	var n uint32
+	if err := windows.NtQueryInformationProcess(h, windows.ProcessBasicInformation,
+		unsafe.Pointer(&pbi), uint32(unsafe.Sizeof(pbi)), &n); err != nil {
+		return nil, fmt.Errorf("query process: %w", err)
+	}
+	if pbi.PebBaseAddress == nil {
+		return nil, errors.New("no PEB")
+	}
+	var peb windows.PEB
+	if err := readMem(h, uintptr(unsafe.Pointer(pbi.PebBaseAddress)), unsafe.Pointer(&peb), unsafe.Sizeof(peb)); err != nil {
+		return nil, fmt.Errorf("read PEB: %w", err)
+	}
+	var pp windows.RTL_USER_PROCESS_PARAMETERS
+	if err := readMem(h, uintptr(unsafe.Pointer(peb.ProcessParameters)), unsafe.Pointer(&pp), unsafe.Sizeof(pp)); err != nil {
+		return nil, fmt.Errorf("read process parameters: %w", err)
+	}
+	size := pp.EnvironmentSize
+	if pp.Environment == nil || size == 0 || size > maxEnvBytes {
+		return nil, fmt.Errorf("unusable environment block (size %d)", size)
+	}
+	buf := make([]uint16, size/2)
+	if err := readMem(h, uintptr(pp.Environment), unsafe.Pointer(&buf[0]), uintptr(len(buf))*2); err != nil {
+		return nil, fmt.Errorf("read environment: %w", err)
+	}
+	return parseEnvBlock(buf), nil
+}
+
+func readMem(h windows.Handle, addr uintptr, dst unsafe.Pointer, size uintptr) error {
+	var got uintptr
+	if err := windows.ReadProcessMemory(h, addr, (*byte)(dst), size, &got); err != nil {
+		return err
+	}
+	if got != size {
+		return fmt.Errorf("short read: %d of %d", got, size)
+	}
+	return nil
+}
